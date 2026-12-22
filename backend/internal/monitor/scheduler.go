@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -42,6 +43,9 @@ type worker struct {
 	// then acts on a stale `prev` — opening an incident for a service the other
 	// one just found healthy.
 	runMu sync.Mutex
+	// failSig identifies the last offline failure whose diagnostics were stored.
+	// Guarded by runMu.
+	failSig string
 }
 
 // cycleResult is the verdict of one scheduled cycle, which may have taken
@@ -49,6 +53,8 @@ type worker struct {
 type cycleResult struct {
 	Result
 	Attempts int
+	// Trail holds every attempt's diagnostics, in order.
+	Trail []Diagnostics
 }
 
 // New creates a scheduler backed by database for storing results and dispatcher
@@ -154,7 +160,8 @@ func (s *Scheduler) check(parent context.Context, w *worker) {
 		return
 	}
 	now := start.Unix()
-	if err := s.db.InsertCheck(svc.ID, now, cyc.Status, cyc.LatencyMs, cyc.StatusCode, cyc.Error, cyc.Attempts); err != nil {
+	details := w.detailsToStore(svc, prev, cyc)
+	if err := s.db.InsertCheck(svc.ID, now, cyc.Status, cyc.LatencyMs, cyc.StatusCode, cyc.Error, cyc.Attempts, details); err != nil {
 		slog.Error("monitor: store check failed", "service", svc.ID, "error", err)
 	}
 	s.storeTLS(svc, cyc.Result, now)
@@ -163,7 +170,36 @@ func (s *Scheduler) check(parent context.Context, w *worker) {
 	w.lastStatus = cyc.Status
 	w.mu.Unlock()
 	incident.OnTransition(parent, s.db, s.dispatcher, svc, prev,
-		incident.Outcome{Status: cyc.Status, Attempts: cyc.Attempts, Error: cyc.Error}, now)
+		incident.Outcome{Status: cyc.Status, Attempts: cyc.Attempts, Error: cyc.Error, Details: details}, now)
+}
+
+// detailsToStore returns the diagnostics to persist for a cycle, logging them
+// too. Successful cycles store none. A continuing outage stores them again only
+// when the failure changes (phase or status code), so a service that stays down
+// doesn't write a response body every tick. Caller holds runMu.
+func (w *worker) detailsToStore(svc config.Service, prev string, cyc cycleResult) string {
+	if cyc.Status == db.StatusOnline {
+		w.failSig = ""
+		return ""
+	}
+	d := cyc.Diag
+	code := 0
+	if d.StatusCode != nil {
+		code = *d.StatusCode
+	}
+	if cyc.Status == db.StatusOffline {
+		sig := fmt.Sprintf("%s/%d", d.Phase, code)
+		if prev == db.StatusOffline && sig == w.failSig {
+			return ""
+		}
+		w.failSig = sig
+	} else {
+		w.failSig = ""
+	}
+	slog.Warn("monitor: check failed", "service", svc.ID, "status", cyc.Status,
+		"attempts", cyc.Attempts, "phase", d.Phase, "status_code", code,
+		"remote_addr", d.RemoteAddr, "duration_ms", d.TotalMs, "error", cyc.Error)
+	return encodeDiagnostics(cyc.Trail)
 }
 
 // runCycle performs up to RetryAttempts checks and classifies the cycle:
@@ -188,6 +224,7 @@ func (s *Scheduler) runCycle(parent context.Context, svc config.Service, prev st
 	start := time.Now()
 
 	var first, last Result
+	var trail []Diagnostics
 	for i := 1; i <= attempts; i++ {
 		if i > 1 {
 			d := delayAt(svc.Check.RetryDelays, i-2)
@@ -195,10 +232,10 @@ func (s *Scheduler) runCycle(parent context.Context, svc config.Service, prev st
 			// back to back, thinning out history and leaving the chart's
 			// interval-sized buckets half empty.
 			if time.Since(start)+d+timeout > interval {
-				return cycleResult{Result: last, Attempts: i - 1}
+				return cycleResult{Result: last, Attempts: i - 1, Trail: trail}
 			}
 			if !sleepCtx(parent, d) {
-				return cycleResult{Result: last, Attempts: i - 1}
+				return cycleResult{Result: last, Attempts: i - 1, Trail: trail}
 			}
 		}
 		ctx, cancel := context.WithTimeout(parent, timeout)
@@ -211,16 +248,18 @@ func (s *Scheduler) runCycle(parent context.Context, svc config.Service, prev st
 			first = res
 		}
 		last = res
+		res.Diag.Attempt = i
+		trail = append(trail, res.Diag)
 		if res.Status == db.StatusOnline {
 			if i == 1 {
-				return cycleResult{Result: res, Attempts: 1}
+				return cycleResult{Result: res, Attempts: 1, Trail: trail}
 			}
 			res.Status = db.StatusWarning
 			res.Error = first.Error
-			return cycleResult{Result: res, Attempts: i}
+			return cycleResult{Result: res, Attempts: i, Trail: trail}
 		}
 	}
-	return cycleResult{Result: last, Attempts: attempts}
+	return cycleResult{Result: last, Attempts: attempts, Trail: trail}
 }
 
 // delayAt returns the wait before retry i (0-based gap index). N attempts use

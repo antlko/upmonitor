@@ -217,3 +217,58 @@ export interface DashboardStats {
   /** Distinct services that logged a warning within `settings.dashboard.warningPeriodHours`. */
   warningServiceCount: number
 }
+
+/** What one request attempt observed. `headers`/`body` are sent to admins only. */
+export interface CheckDiagnostics {
+  attempt: number
+  at: string
+  method: string
+  url: string
+  phase: 'dns' | 'connect' | 'tls' | 'send' | 'wait' | 'response'
+  statusCode?: number
+  error?: string
+  remoteAddr?: string
+  resolvedIps?: string[]
+  reused?: boolean
+  dnsMs?: number
+  connectMs?: number
+  tlsMs?: number
+  ttfbMs?: number
+  totalMs: number
+  proto?: string
+  headers?: Record<string, string>
+  body?: string
+  bodyTruncated?: boolean
+}
+
+export interface IncidentLogEntry extends CheckRow {
+  position: 'before' | 'during' | 'after'
+  details: CheckDiagnostics[]
+}
+
+/** Response of GET /api/incidents/:id/diagnostics. */
+export interface IncidentDiagnostics {
+  /** The current check settings; null if the service was removed. */
+  service: (ServiceCheck & { url: string }) | null
+  cause: CheckDiagnostics[]
+  totalChecks: number
+  failedChecks: number
+  omittedChecks: number
+  errors: {
+    statusCode: number | null
+    error: string
+    count: number
+    firstAt: string
+    lastAt: string
+  }[]
+  log: IncidentLogEntry[]
+  notifications: {
+    name: string
+    type: IntegrationType
+    event: string
+    status: 'sent' | 'failed'
+    error: string
+    sentAt: string
+  }[]
+  retentionDays: number
+}

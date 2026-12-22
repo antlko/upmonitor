@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"time"
 
 	"upmonitor/internal/config"
@@ -18,6 +19,7 @@ type Result struct {
 	StatusCode *int
 	Error      string
 	TLS        *TLSInfo // populated for HTTPS responses with a presented certificate
+	Diag       Diagnostics
 }
 
 // TLSInfo is the leaf-certificate metadata read from a successful TLS handshake.
@@ -43,15 +45,16 @@ func Check(ctx context.Context, client *http.Client, svc config.Service) Result 
 	req.Header.Set("User-Agent", "upmonitor/1.0 (+health-check)")
 
 	start := time.Now()
+	tr := &tracer{start: start, d: Diagnostics{At: start.UTC(), Method: method, URL: cleanURL(req.URL), Phase: PhaseConnect}}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), tr.hooks()))
 	resp, err := client.Do(req)
 	latency := int(time.Since(start).Milliseconds())
 	if err != nil {
-		return Result{Status: db.StatusOffline, LatencyMs: &latency, Error: err.Error()}
+		diag := tr.snapshot()
+		diag.Error = err.Error()
+		return Result{Status: db.StatusOffline, LatencyMs: &latency, Error: err.Error(), Diag: diag}
 	}
 	defer resp.Body.Close()
-	// Drain a little of the body so the connection can be reused.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-
 	code := resp.StatusCode
 	res := Result{LatencyMs: &latency, StatusCode: &code}
 	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
@@ -72,6 +75,16 @@ func Check(ctx context.Context, client *http.Client, svc config.Service) Result 
 			res.Error = "unexpected status"
 		}
 	}
+	diag := tr.snapshot()
+	diag.Phase, diag.StatusCode, diag.Error, diag.Proto = PhaseResponse, &code, res.Error, resp.Proto
+	diag.URL = cleanURL(resp.Request.URL)
+	if res.Status == db.StatusOffline {
+		diag.Headers = safeHeaders(resp.Header)
+		diag.Body, diag.Truncated = bodySnippet(resp)
+	}
+	res.Diag = diag
+	// Drain a little of the body so the connection can be reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return res
 }
 

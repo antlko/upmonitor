@@ -116,6 +116,7 @@ func (s *Server) routes() {
 	app.Get("/api/dashboard/stats", auth, s.handleDashboardStats)
 	app.Get("/api/incidents", auth, s.handleListIncidents)
 	app.Get("/api/incidents/:id", auth, s.handleGetIncident)
+	app.Get("/api/incidents/:id/diagnostics", auth, s.handleIncidentDiagnostics)
 	app.Post("/api/incidents/:id/comments", auth, s.handleAddIncidentComment)
 
 	// Admin only.

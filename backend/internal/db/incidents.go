@@ -35,6 +35,9 @@ type Incident struct {
 	CreatedBy  *int64
 	CreatedAt  int64
 	UpdatedAt  int64
+	// Cause is the JSON diagnostics of the check cycle that triggered an auto
+	// incident; "" for manual ones and those recorded before it existed.
+	Cause string
 }
 
 // IncidentComment is a note left on an incident. Username is resolved for display.
@@ -47,13 +50,13 @@ type IncidentComment struct {
 	CreatedAt  int64
 }
 
-const incidentCols = `id, service_id, status, source, severity, COALESCE(title, ''), started_at, resolved_at, created_by, created_at, updated_at`
+const incidentCols = `id, service_id, status, source, severity, COALESCE(title, ''), started_at, resolved_at, created_by, created_at, updated_at, COALESCE(cause, '')`
 
 func scanIncident(row interface{ Scan(...any) error }) (*Incident, error) {
 	var inc Incident
 	var resolved, createdBy sql.NullInt64
 	if err := row.Scan(&inc.ID, &inc.ServiceID, &inc.Status, &inc.Source, &inc.Severity, &inc.Title,
-		&inc.StartedAt, &resolved, &createdBy, &inc.CreatedAt, &inc.UpdatedAt); err != nil {
+		&inc.StartedAt, &resolved, &createdBy, &inc.CreatedAt, &inc.UpdatedAt, &inc.Cause); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -117,6 +120,12 @@ func (db *DB) CreateWarningEvent(serviceID string, ts int64) (*Incident, error) 
 	}
 	id, _ := res.LastInsertId()
 	return db.GetIncident(id)
+}
+
+// SetIncidentCause stores the diagnostics that explain an incident.
+func (db *DB) SetIncidentCause(id int64, cause string) error {
+	_, err := db.Exec(`UPDATE incidents SET cause = ? WHERE id = ?`, nullStr(cause), id)
+	return err
 }
 
 // ResolveIncident marks an incident resolved at the given time.
@@ -334,10 +343,10 @@ func (db *DB) ReplaceIncidents(incidents []Incident, comments []IncidentComment)
 			severity = SeverityOutage
 		}
 		if _, err := tx.Exec(
-			`INSERT INTO incidents (id, service_id, status, source, severity, title, started_at, resolved_at, created_by, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO incidents (id, service_id, status, source, severity, title, started_at, resolved_at, created_by, created_at, updated_at, cause)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			inc.ID, inc.ServiceID, inc.Status, inc.Source, severity, nullStr(inc.Title),
-			inc.StartedAt, inc.ResolvedAt, createdBy, inc.CreatedAt, inc.UpdatedAt); err != nil {
+			inc.StartedAt, inc.ResolvedAt, createdBy, inc.CreatedAt, inc.UpdatedAt, nullStr(inc.Cause)); err != nil {
 			return err
 		}
 	}

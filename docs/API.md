@@ -44,6 +44,7 @@ transitions; these endpoints cover reading them plus the manual/edit path. See
 | ----------------------------------- | ----- | ------------------------------------------------------------------ |
 | `GET /api/incidents`                | user  | A page of incidents, newest first, plus the total matching the filter — `{ incidents, total }`. Filters: `?status=ongoing\|resolved`, `?severity=outage\|warning`, `?serviceId=`; paging: `?limit=` 1–200 (default 20), `?offset=`. |
 | `GET /api/incidents/{id}`           | user  | One incident **with its comments**.                                |
+| `GET /api/incidents/{id}/diagnostics` | user | Why it happened: cause, check log, error counts, notifications ([shape](#incident-diagnostics)). |
 | `POST /api/incidents`               | admin | Log one manually `{ serviceId, title?, startedAt?, resolvedAt? }`.¹ |
 | `PUT /api/incidents/{id}`           | admin | Edit `{ title?, startedAt?, resolvedAt? }`; setting `resolvedAt` resolves it.² |
 | `DELETE /api/incidents/{id}`        | admin | Delete the incident (comments cascade).                            |
@@ -275,6 +276,32 @@ status.
 [ARCHITECTURE.md §4](ARCHITECTURE.md#4-incident-lifecycle)) — it is always
 `status: "resolved"` with `startedAt == resolvedAt` and never subject to the
 one-ongoing-incident-per-service rule, since it never opened one.
+
+## Incident diagnostics
+
+```jsonc
+{
+  "service": { "url": "…", "method": "GET", "interval": 60, "timeout": 10,
+               "expectedStatus": [], "retryAttempts": 3, "retryDelays": [1, 5, 10] }, // CURRENT settings; null if deleted
+  "cause": [ /* attempts of the triggering cycle, see below; [] if none stored */ ],
+  "totalChecks": 12, "failedChecks": 11,   // between startedAt and resolvedAt (or now)
+  "omittedChecks": 0,                      // long incidents: only the first 200 + last 50 are in `log`
+  "errors": [{ "statusCode": 503, "error": "Service Unavailable", "count": 11,
+               "firstAt": "…", "lastAt": "…" }],  // top 10
+  "log": [{ /* a check row (see /checks) */ "position": "before|during|after", "details": [] }],
+  "notifications": [{ "name": "Ops", "type": "telegram", "event": "incident_start",
+                      "status": "failed", "error": "…", "sentAt": "…" }],
+  "retentionDays": 30
+}
+```
+
+An **attempt** is `{ attempt, at, method, url, phase, totalMs }` plus, when
+known, `statusCode`, `error`, `remoteAddr`, `resolvedIps`, `reused`, `dnsMs`,
+`connectMs`, `tlsMs`, `ttfbMs`, `proto`, `headers`, `body`, `bodyTruncated`.
+`phase` is `dns|connect|tls|send|wait|response`. `url` has no query or
+credentials. `headers` and `body` (first 2 KB, textual only, failing responses
+only) are returned to **admins only**, as is a notification's `error` (with URLs
+redacted, since they embed tokens).
 
 ## Integration object
 

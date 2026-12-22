@@ -8,6 +8,7 @@ import type {
   IncidentsPage,
   IncidentComment,
   IncidentDetail,
+  IncidentDiagnostics,
   Integration,
   IntegrationType,
   User,
@@ -123,6 +124,8 @@ export const api = {
     return request<IncidentsPage>('GET', `/api/incidents${suffix}`)
   },
   getIncident: (id: number) => request<IncidentDetail>('GET', `/api/incidents/${id}`),
+  getIncidentDiagnostics: (id: number) =>
+    request<IncidentDiagnostics>('GET', `/api/incidents/${id}/diagnostics`),
   createIncident: (input: IncidentInput) => request<Incident>('POST', '/api/incidents', input),
   updateIncident: (id: number, input: IncidentInput) =>
     request<Incident>('PUT', `/api/incidents/${id}`, input),

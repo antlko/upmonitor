@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Pencil, CheckCircle2, Trash2, LoaderCircle, Send } from '@lucide/vue'
 import StatusDot from '@/components/dashboard/StatusDot.vue'
+import IncidentDiagnostics from '@/components/incidents/IncidentDiagnostics.vue'
 import IncidentFormDialog from '@/components/incidents/IncidentFormDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -33,7 +34,7 @@ function errMsg(e: unknown) {
 }
 
 async function load() {
-  loading.value = true
+  loading.value = !detail.value
   try {
     detail.value = await store.getDetail(id.value)
   } catch {
@@ -194,6 +195,13 @@ async function postComment() {
           <p class="mt-1 text-sm font-semibold tabular-nums">{{ durationText }}</p>
         </div>
       </div>
+
+      <!-- Keyed on updatedAt so edits and resolves reload the log. -->
+      <IncidentDiagnostics
+        :key="`${detail.id}-${detail.updatedAt}`"
+        :incident-id="detail.id"
+        :ongoing="detail.status === 'ongoing'"
+      />
 
       <!-- Comments -->
       <Card class="mt-6">

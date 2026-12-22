@@ -158,7 +158,7 @@ func Import(dir string, data []byte, database *db.DB) (*config.Config, error) {
 				return nil, err
 			}
 		case name == incidentsFile:
-			incidentsData, err = readZip(f, 8<<20)
+			incidentsData, err = readZip(f, 64<<20)
 			if err != nil {
 				return nil, err
 			}

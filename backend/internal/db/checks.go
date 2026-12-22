@@ -51,12 +51,14 @@ type Check struct {
 	StatusCode *int
 	Error      string
 	Attempts   int
+	// Details is JSON diagnostics; only loaded by IncidentLog.
+	Details string
 }
 
 // InsertCheck records one completed check cycle. attempts is how many tries the
 // cycle took; for a warning, latency/code come from the attempt that succeeded
 // and errMsg is why the first one failed.
-func (db *DB) InsertCheck(serviceID string, ts int64, status string, latency, code *int, errMsg string, attempts int) error {
+func (db *DB) InsertCheck(serviceID string, ts int64, status string, latency, code *int, errMsg string, attempts int, details ...string) error {
 	var errVal any
 	if errMsg != "" {
 		errVal = errMsg
@@ -64,9 +66,13 @@ func (db *DB) InsertCheck(serviceID string, ts int64, status string, latency, co
 	if attempts < 1 {
 		attempts = 1
 	}
+	var detailsVal any
+	if len(details) > 0 && details[0] != "" {
+		detailsVal = details[0]
+	}
 	_, err := db.Exec(
-		`INSERT INTO checks (service_id, ts, status, latency_ms, status_code, error, attempts) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		serviceID, ts, status, latency, code, errVal, attempts,
+		`INSERT INTO checks (service_id, ts, status, latency_ms, status_code, error, attempts, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		serviceID, ts, status, latency, code, errVal, attempts, detailsVal,
 	)
 	return err
 }

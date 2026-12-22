@@ -37,6 +37,9 @@ type Outcome struct {
 	Status   string
 	Attempts int
 	Error    string
+	// Details is the cycle's JSON diagnostics, kept on the incident so the cause
+	// outlives check retention.
+	Details string
 }
 
 // OnTransition reacts to a status change. The rule it encodes is a single line:
@@ -58,7 +61,8 @@ func OnTransition(ctx context.Context, database *db.DB, dispatcher *notify.Dispa
 			slog.Debug("incident: open", "service", svc.ID, "error", err)
 			return
 		}
-		slog.Info("incident: opened", "service", svc.ID, "incident", inc.ID)
+		saveCause(database, inc.ID, cur.Details)
+		slog.Info("incident: opened", "service", svc.ID, "incident", inc.ID, "error", cur.Error)
 		fire(dispatcher, notify.EventIncidentStart, svc, inc)
 	case db.StatusOnline, db.StatusWarning:
 		inc, err := database.ResolveOngoingIncident(svc.ID, ts)
@@ -80,10 +84,22 @@ func OnTransition(ctx context.Context, database *db.DB, dispatcher *notify.Dispa
 			// Recorded already-resolved so it shows up in the incident feed
 			// (e.g. a service's "Recent incidents") without ever touching the
 			// one-ongoing-incident-per-service invariant above.
+			// No cause is copied onto it: warnings can be frequent and are never
+			// aged out, so their detail lives (and expires) with the check row.
 			if _, err := database.CreateWarningEvent(svc.ID, ts); err != nil {
 				slog.Error("incident: record warning event", "service", svc.ID, "error", err)
 			}
 		}
+	}
+}
+
+// saveCause attaches diagnostics to an incident; failure only costs detail.
+func saveCause(database *db.DB, id int64, details string) {
+	if details == "" {
+		return
+	}
+	if err := database.SetIncidentCause(id, details); err != nil {
+		slog.Error("incident: save cause", "incident", id, "error", err)
 	}
 }
 

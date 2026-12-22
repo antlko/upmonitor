@@ -216,6 +216,22 @@ the `prev == current` dedupe does not catch an alternation. That is why warnings
 are opt-in per channel. A cooldown would have to live on `worker`; `incident` is
 deliberately stateless.
 
+### Diagnostics
+
+`Check()` records what each attempt saw (`monitor/diagnostics.go`, via
+`httptrace`): phase reached, timings, remote address, and for a failing response
+its headers (credentials redacted) and first 2 KB of body. The attempts of a
+non-`online` cycle are stored as JSON in `checks.details`, still **one row per
+cycle**. During a continuing outage they are stored again only when the phase or
+status code changes, which bounds the database size.
+
+An outage incident also copies its triggering cycle into `incidents.cause`, so
+the reason outlives check retention (and travels in export archives). Warning
+incidents don't: they are frequent and never aged out. The check log on the
+incident page comes from `checks`, so it disappears after `retention_days`.
+Incidents recorded before diagnostics existed show only the stored status code,
+latency and error.
+
 ### Why `incident` is its own package
 
 `monitor` imports `incident`, so `incident` must never import `monitor` (import
