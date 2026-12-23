@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Pencil, CheckCircle2, Trash2, LoaderCircle, Send } from '@lucide/vue'
 import StatusDot from '@/components/dashboard/StatusDot.vue'
 import IncidentFormDialog from '@/components/incidents/IncidentFormDialog.vue'
+import IncidentTimeline from '@/components/incidents/IncidentTimeline.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -194,6 +195,8 @@ async function postComment() {
           <p class="mt-1 text-sm font-semibold tabular-nums">{{ durationText }}</p>
         </div>
       </div>
+
+      <IncidentTimeline :incident="detail" />
 
       <!-- Comments -->
       <Card class="mt-6">

@@ -167,8 +167,61 @@ export interface IncidentComment {
   createdAt: string
 }
 
+/**
+ * Diagnostics of one HTTP attempt. Timings are ms and null when the phase did
+ * not happen. `finalUrl`, `headers` and `body` are sent to admins only.
+ */
+export interface ProbeAttempt {
+  at: string
+  status: ServiceStatus
+  statusCode: number | null
+  error: string
+  totalMs: number
+  dnsMs: number | null
+  connectMs: number | null
+  tlsMs: number | null
+  ttfbMs: number | null
+  remoteIp: string
+  reused: boolean
+  finalUrl?: string
+  headers?: Record<string, string>
+  body?: string
+  bodyTruncated?: boolean
+}
+
+/** One recorded check cycle in an incident's probe log. */
+export interface IncidentLogEntry {
+  id: number
+  ts: string
+  status: ServiceStatus
+  statusCode: number | null
+  latencyMs: number | null
+  error: string
+  attempts: number
+  detail: ProbeAttempt[]
+}
+
+/** Stored checks around an incident's start and end, chronological. */
+export interface IncidentChecks {
+  start: CheckRow[]
+  end: CheckRow[]
+  omitted: number
+  expired: boolean
+}
+
+export interface IncidentNotification {
+  channelName: string
+  channelType: IntegrationType
+  event: 'incident_start' | 'incident_resolve' | 'warning'
+  status: 'sent' | 'failed'
+  sentAt: string
+}
+
 export interface IncidentDetail extends Incident {
   comments: IncidentComment[]
+  log: IncidentLogEntry[]
+  checks: IncidentChecks
+  notifications: IncidentNotification[]
 }
 
 export type IntegrationType = 'telegram' | 'slack' | 'email' | 'webhook'

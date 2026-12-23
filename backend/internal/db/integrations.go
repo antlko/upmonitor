@@ -108,6 +108,38 @@ func (db *DB) LogNotification(integrationID int64, incidentID *int64, event, sta
 	return err
 }
 
+// NotificationDelivery is one logged delivery attempt for an incident. The
+// stored error text is deliberately not selected: it can contain bot tokens or
+// webhook URLs.
+type NotificationDelivery struct {
+	ChannelName string
+	ChannelType string
+	Event       string
+	Status      string
+	SentAt      int64
+}
+
+// ListIncidentNotifications returns an incident's delivery attempts, oldest first.
+func (db *DB) ListIncidentNotifications(incidentID int64) ([]NotificationDelivery, error) {
+	rows, err := db.Query(`
+		SELECT i.name, i.type, n.event, n.status, n.sent_at
+		FROM notification_log n JOIN integrations i ON i.id = n.integration_id
+		WHERE n.incident_id = ? ORDER BY n.sent_at ASC, n.id ASC`, incidentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []NotificationDelivery{}
+	for rows.Next() {
+		var d NotificationDelivery
+		if err := rows.Scan(&d.ChannelName, &d.ChannelType, &d.Event, &d.Status, &d.SentAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // ReplaceIntegrations deletes all integrations and inserts the given ones,
 // preserving IDs (for archive import). notification_log rows cascade away.
 func (db *DB) ReplaceIntegrations(integrations []Integration) error {

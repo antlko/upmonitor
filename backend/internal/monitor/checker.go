@@ -3,8 +3,11 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"time"
 
 	"upmonitor/internal/config"
@@ -18,6 +21,7 @@ type Result struct {
 	StatusCode *int
 	Error      string
 	TLS        *TLSInfo // populated for HTTPS responses with a presented certificate
+	Probe      db.ProbeAttempt
 }
 
 // TLSInfo is the leaf-certificate metadata read from a successful TLS handshake.
@@ -31,12 +35,24 @@ type TLSInfo struct {
 // Check performs one HTTP request for svc and classifies the result.
 // A service is "online" when the response status is in ExpectedStatus (or any
 // 2xx when ExpectedStatus is empty); otherwise "offline".
-func Check(ctx context.Context, client *http.Client, svc config.Service) Result {
+func Check(ctx context.Context, client *http.Client, svc config.Service) (res Result) {
+	began := time.Now()
+	tr := &tracer{}
+	var probe db.ProbeAttempt
+	// Fill in the diagnostics on every return path.
+	defer func() {
+		probe.At = began.UTC().Format(time.RFC3339Nano)
+		probe.Status, probe.StatusCode, probe.Error = res.Status, res.StatusCode, res.Error
+		probe.TotalMs = msSince(began, time.Now())
+		tr.finish(&probe, res.Status != db.StatusOnline)
+		res.Probe = probe
+	}()
+
 	method := svc.Check.Method
 	if method == "" {
 		method = http.MethodGet
 	}
-	req, err := http.NewRequestWithContext(ctx, method, svc.URL, nil)
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, tr.trace()), method, svc.URL, nil)
 	if err != nil {
 		return Result{Status: db.StatusOffline, Error: err.Error()}
 	}
@@ -46,14 +62,23 @@ func Check(ctx context.Context, client *http.Client, svc config.Service) Result 
 	resp, err := client.Do(req)
 	latency := int(time.Since(start).Milliseconds())
 	if err != nil {
+		// The error names the last URL tried, which differs after a redirect.
+		var ue *url.Error
+		if errors.As(err, &ue) && ue.URL != req.URL.String() {
+			probe.FinalURL = ue.URL
+		}
+		if resp != nil { // a redirect that could not be followed
+			probe.Headers = captureHeaders(resp.Header)
+		}
 		return Result{Status: db.StatusOffline, LatencyMs: &latency, Error: err.Error()}
 	}
 	defer resp.Body.Close()
-	// Drain a little of the body so the connection can be reused.
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if final := resp.Request.URL.String(); final != req.URL.String() {
+		probe.FinalURL = final
+	}
 
 	code := resp.StatusCode
-	res := Result{LatencyMs: &latency, StatusCode: &code}
+	res = Result{LatencyMs: &latency, StatusCode: &code}
 	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
 		cert := resp.TLS.PeerCertificates[0]
 		res.TLS = &TLSInfo{
@@ -71,7 +96,11 @@ func Check(ctx context.Context, client *http.Client, svc config.Service) Result 
 		if res.Error == "" {
 			res.Error = "unexpected status"
 		}
+		probe.Headers = captureHeaders(resp.Header)
+		probe.Body, probe.BodyTruncated = captureBody(resp.Body)
 	}
+	// Drain a little of the body so the connection can be reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return res
 }
 

@@ -43,7 +43,7 @@ transitions; these endpoints cover reading them plus the manual/edit path. See
 | Method & path                       | Auth  | Description                                                        |
 | ----------------------------------- | ----- | ------------------------------------------------------------------ |
 | `GET /api/incidents`                | user  | A page of incidents, newest first, plus the total matching the filter — `{ incidents, total }`. Filters: `?status=ongoing\|resolved`, `?severity=outage\|warning`, `?serviceId=`; paging: `?limit=` 1–200 (default 20), `?offset=`. |
-| `GET /api/incidents/{id}`           | user  | One incident **with its comments**.                                |
+| `GET /api/incidents/{id}`           | user  | One incident **with its comments, probe log, surrounding checks and notification deliveries**. Some log fields are admin-only. |
 | `POST /api/incidents`               | admin | Log one manually `{ serviceId, title?, startedAt?, resolvedAt? }`.¹ |
 | `PUT /api/incidents/{id}`           | admin | Edit `{ title?, startedAt?, resolvedAt? }`; setting `resolvedAt` resolves it.² |
 | `DELETE /api/incidents/{id}`        | admin | Delete the incident (comments cascade).                            |
@@ -267,9 +267,40 @@ status.
   "comments": [
     { "id": 1, "incidentId": 1, "username": "admin",
       "body": "Looking into it", "createdAt": "2026-07-15T10:50:00Z" }
+  ],
+  "log": [                       // probe log, oldest first; [] if none was recorded
+    { "id": 1, "ts": "2026-07-15T10:45:24Z", "status": "offline",
+      "statusCode": 500, "latencyMs": 41, "error": "Internal Server Error",
+      "attempts": 3,
+      "detail": [                // one object per attempt
+        { "at": "2026-07-15T10:45:24.120Z", "status": "offline", "statusCode": 500,
+          "error": "Internal Server Error", "totalMs": 41,
+          "dnsMs": 3, "connectMs": 8, "tlsMs": 17, "ttfbMs": 40,  // null if the phase did not happen
+          "remoteIp": "203.0.113.7", "reused": false,
+          // admins only, each omitted when empty:
+          "finalUrl": "https://example.com/login",   // only after a redirect
+          "headers": { "Server": "nginx" },          // failed attempts only
+          "body": "<html>…", "bodyTruncated": true } // failed attempts only
+      ] }
+  ],
+  "checks": {                    // stored cycles around the start and the end (Check objects)
+    "start": [], "end": [],      // chronological, no overlap
+    "omitted": 0,                // cycles between the last "start" and the first "end" row
+    "expired": false             // retention has removed at least part of the span
+  },
+  "notifications": [
+    { "channelName": "Ops", "channelType": "telegram", "event": "incident_start",
+      "status": "sent", "sentAt": "2026-07-15T10:45:25Z" }  // error text is never returned
   ]
 }
 ```
+
+For non-admins the server also replaces URLs inside `log` and `checks` error
+text with `[url]`, since an error after a redirect names the target.
+
+The check window is 10 minutes or 5 check intervals (whichever is larger) each
+side of the start and of the end (or of now, while ongoing), at most 100 cycles
+before and 100 after each.
 
 `severity: "warning"` is a momentary retry-recovery event (see
 [ARCHITECTURE.md §4](ARCHITECTURE.md#4-incident-lifecycle)) — it is always
