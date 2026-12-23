@@ -3,7 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { LoaderCircle } from '@lucide/vue'
 import PagerControls from '@/components/common/PagerControls.vue'
 import { api } from '@/api'
-import { formatLatency } from '@/lib/format'
+import CheckLineItem from '@/components/services/CheckLineItem.vue'
+import { collapseChecks } from '@/lib/checks'
 import type { CheckRow } from '@/types'
 
 const props = defineProps<{ serviceId: string }>()
@@ -84,49 +85,9 @@ defineExpose({ refresh })
 
 watch(() => props.serviceId, load, { immediate: true })
 
-type Line =
-  | { kind: 'ok'; key: string; count: number; from: string; to: string; avg: number | null }
-  | { kind: 'event'; key: string; row: CheckRow }
-
-/**
- * Successful checks are the boring majority, so consecutive ones collapse into
- * a single summary line and anything that failed stays expanded. The squashing
- * runs over the accumulated rows rather than per page, so a run split by a page
- * boundary merges once the next page arrives.
- */
-const lines = computed<Line[]>(() => {
-  const out: Line[] = []
-  let run: CheckRow[] = []
-
-  const flush = () => {
-    if (run.length === 0) return
-    const latencies = run.map((r) => r.latencyMs).filter((v): v is number => v != null)
-    const avg = latencies.length
-      ? latencies.reduce((sum, v) => sum + v, 0) / latencies.length
-      : null
-    // Rows are newest-first, so the run's last entry is the older edge.
-    out.push({
-      kind: 'ok',
-      key: `ok-${run[0]!.id}`,
-      count: run.length,
-      from: run[run.length - 1]!.ts,
-      to: run[0]!.ts,
-      avg,
-    })
-    run = []
-  }
-
-  for (const row of rows.value) {
-    if (row.status === 'online') {
-      run.push(row)
-      continue
-    }
-    flush()
-    out.push({ kind: 'event', key: `ev-${row.id}`, row })
-  }
-  flush()
-  return out
-})
+// Collapsing runs over the accumulated rows rather than per page, so a run split
+// by a page boundary merges once the next page arrives.
+const lines = computed(() => collapseChecks(rows.value))
 
 const pageLines = computed(() => {
   const start = (page.value - 1) * LINES_PER_PAGE
@@ -168,26 +129,6 @@ async function nextPage() {
   }
   if (lines.value.length > page.value * LINES_PER_PAGE) page.value += 1
 }
-
-function fmtTime(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
-}
-function fmtShort(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, { hour: '2-digit', minute: '2-digit' })
-}
-function detail(row: CheckRow): string {
-  const bits: string[] = []
-  if (row.statusCode != null) bits.push(`HTTP ${row.statusCode}`)
-  if (row.latencyMs != null) bits.push(formatLatency(row.latencyMs))
-  if (row.attempts > 1) bits.push(`attempt ${row.attempts}`)
-  return bits.join(' · ')
-}
 </script>
 
 <template>
@@ -199,50 +140,7 @@ function detail(row: CheckRow): string {
       No checks recorded yet.
     </p>
     <ul v-else class="divide-y divide-border/60 font-mono text-xs">
-      <li
-        v-for="line in pageLines"
-        :key="line.key"
-        class="flex items-start gap-2.5 px-3 py-1.5"
-        :class="
-          line.kind === 'event' && line.row.status === 'offline'
-            ? 'bg-offline/5'
-            : line.kind === 'event'
-              ? 'bg-warning/5'
-              : ''
-        "
-      >
-        <template v-if="line.kind === 'ok'">
-          <span class="shrink-0 text-online">✓</span>
-          <span class="min-w-0 flex-1 text-muted-foreground">
-            {{ line.count }} successful {{ line.count === 1 ? 'check' : 'checks' }}
-            <span class="tabular-nums">· {{ fmtShort(line.from) }} – {{ fmtShort(line.to) }}</span>
-            <span v-if="line.avg != null" class="tabular-nums"> · avg {{ formatLatency(line.avg) }}</span>
-          </span>
-        </template>
-        <template v-else>
-          <span
-            class="shrink-0"
-            :class="line.row.status === 'offline' ? 'text-offline' : 'text-warning'"
-          >
-            {{ line.row.status === 'offline' ? '✕' : '!' }}
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="tabular-nums text-muted-foreground">{{ fmtTime(line.row.ts) }}</span>
-            <span
-              class="ml-2 font-semibold uppercase"
-              :class="line.row.status === 'offline' ? 'text-offline' : 'text-warning'"
-            >
-              {{ line.row.status === 'offline' ? 'down' : 'warn' }}
-            </span>
-            <span v-if="detail(line.row)" class="ml-2 tabular-nums text-muted-foreground">
-              {{ detail(line.row) }}
-            </span>
-            <span v-if="line.row.error" class="ml-2 break-all text-muted-foreground">
-              — {{ line.row.error }}
-            </span>
-          </span>
-        </template>
-      </li>
+      <CheckLineItem v-for="line in pageLines" :key="line.key" :line="line" />
     </ul>
 
     <PagerControls

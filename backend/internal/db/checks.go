@@ -1,5 +1,7 @@
 package db
 
+import "slices"
+
 // Check status values.
 const (
 	StatusOnline  = "online"
@@ -95,6 +97,45 @@ func (db *DB) ListChecks(serviceID string, beforeID int64, limit int) ([]Check, 
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ChecksBetween returns up to limit of a service's cycles with from <= ts <= to.
+// With newestFirst the limit keeps the latest rows, otherwise the earliest; the
+// result is chronological either way.
+func (db *DB) ChecksBetween(serviceID string, from, to int64, limit int, newestFirst bool) ([]Check, error) {
+	order := "ASC"
+	if newestFirst {
+		order = "DESC"
+	}
+	rows, err := db.Query(`
+		SELECT id, ts, status, latency_ms, status_code, COALESCE(error, ''), attempts
+		FROM checks
+		WHERE service_id = ? AND ts >= ? AND ts <= ?
+		ORDER BY ts `+order+`, id `+order+` LIMIT ?`, serviceID, from, to, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Check{}
+	for rows.Next() {
+		var c Check
+		if err := rows.Scan(&c.ID, &c.Ts, &c.Status, &c.LatencyMs, &c.StatusCode, &c.Error, &c.Attempts); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if newestFirst {
+		slices.Reverse(out)
+	}
+	return out, rows.Err()
+}
+
+// CountChecksBetween counts a service's cycles with from <= ts <= to.
+func (db *DB) CountChecksBetween(serviceID string, from, to int64) (int, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM checks WHERE service_id = ? AND ts >= ? AND ts <= ?`,
+		serviceID, from, to).Scan(&n)
+	return n, err
 }
 
 // MetricsForAll returns aggregated metrics for every service that has history,

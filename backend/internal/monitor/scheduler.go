@@ -49,6 +49,7 @@ type worker struct {
 type cycleResult struct {
 	Result
 	Attempts int
+	Log      []db.ProbeAttempt // every attempt made, in order
 }
 
 // New creates a scheduler backed by database for storing results and dispatcher
@@ -163,7 +164,8 @@ func (s *Scheduler) check(parent context.Context, w *worker) {
 	w.lastStatus = cyc.Status
 	w.mu.Unlock()
 	incident.OnTransition(parent, s.db, s.dispatcher, svc, prev,
-		incident.Outcome{Status: cyc.Status, Attempts: cyc.Attempts, Error: cyc.Error}, now)
+		incident.Outcome{Status: cyc.Status, Attempts: cyc.Attempts, Error: cyc.Error,
+			StatusCode: cyc.StatusCode, LatencyMs: cyc.LatencyMs, Log: cyc.Log}, now)
 }
 
 // runCycle performs up to RetryAttempts checks and classifies the cycle:
@@ -188,6 +190,7 @@ func (s *Scheduler) runCycle(parent context.Context, svc config.Service, prev st
 	start := time.Now()
 
 	var first, last Result
+	var log []db.ProbeAttempt
 	for i := 1; i <= attempts; i++ {
 		if i > 1 {
 			d := delayAt(svc.Check.RetryDelays, i-2)
@@ -195,10 +198,10 @@ func (s *Scheduler) runCycle(parent context.Context, svc config.Service, prev st
 			// back to back, thinning out history and leaving the chart's
 			// interval-sized buckets half empty.
 			if time.Since(start)+d+timeout > interval {
-				return cycleResult{Result: last, Attempts: i - 1}
+				return cycleResult{Result: last, Attempts: i - 1, Log: log}
 			}
 			if !sleepCtx(parent, d) {
-				return cycleResult{Result: last, Attempts: i - 1}
+				return cycleResult{Result: last, Attempts: i - 1, Log: log}
 			}
 		}
 		ctx, cancel := context.WithTimeout(parent, timeout)
@@ -207,20 +210,21 @@ func (s *Scheduler) runCycle(parent context.Context, svc config.Service, prev st
 		if parent.Err() != nil {
 			return cycleResult{Result: res, Attempts: i} // caller drops it
 		}
+		log = append(log, res.Probe)
 		if i == 1 {
 			first = res
 		}
 		last = res
 		if res.Status == db.StatusOnline {
 			if i == 1 {
-				return cycleResult{Result: res, Attempts: 1}
+				return cycleResult{Result: res, Attempts: 1, Log: log}
 			}
 			res.Status = db.StatusWarning
 			res.Error = first.Error
-			return cycleResult{Result: res, Attempts: i}
+			return cycleResult{Result: res, Attempts: i, Log: log}
 		}
 	}
-	return cycleResult{Result: last, Attempts: attempts}
+	return cycleResult{Result: last, Attempts: attempts, Log: log}
 }
 
 // delayAt returns the wait before retry i (0-based gap index). N attempts use

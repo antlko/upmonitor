@@ -276,7 +276,41 @@ type incidentCommentDTO struct {
 
 type incidentDetailDTO struct {
 	incidentDTO
-	Comments []incidentCommentDTO `json:"comments"`
+	Comments      []incidentCommentDTO      `json:"comments"`
+	Log           []incidentLogDTO          `json:"log"`
+	Checks        incidentChecksDTO         `json:"checks"`
+	Notifications []incidentNotificationDTO `json:"notifications"`
+}
+
+type incidentLogDTO struct {
+	ID         int64             `json:"id"`
+	Ts         string            `json:"ts"`
+	Status     string            `json:"status"`
+	StatusCode *int              `json:"statusCode"`
+	LatencyMs  *int              `json:"latencyMs"`
+	Error      string            `json:"error"`
+	Attempts   int               `json:"attempts"`
+	Detail     []db.ProbeAttempt `json:"detail"`
+}
+
+// incidentChecksDTO holds the stored cycles around an incident's start and end,
+// both chronological and without overlap.
+type incidentChecksDTO struct {
+	Start []checkRowDTO `json:"start"`
+	End   []checkRowDTO `json:"end"`
+	// Omitted counts stored cycles falling between the last Start row and the
+	// first End row.
+	Omitted int `json:"omitted"`
+	// Expired means retention has removed at least part of the span.
+	Expired bool `json:"expired"`
+}
+
+type incidentNotificationDTO struct {
+	ChannelName string `json:"channelName"`
+	ChannelType string `json:"channelType"`
+	Event       string `json:"event"`
+	Status      string `json:"status"` // sent | failed
+	SentAt      string `json:"sentAt"`
 }
 
 // incidentsResponse is a page of incidents plus the total matching the same

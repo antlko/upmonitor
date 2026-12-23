@@ -66,7 +66,8 @@ func (s *Server) handleListIncidents(c fiber.Ctx) error {
 	return c.JSON(incidentsResponse{Incidents: out, Total: total})
 }
 
-// GET /api/incidents/:id → an incident with its comments.
+// GET /api/incidents/:id → an incident with its comments, probe log, the check
+// cycles around it and its notification deliveries.
 func (s *Server) handleGetIncident(c fiber.Ctx) error {
 	inc, err := s.incidentParam(c)
 	if err != nil {
@@ -80,6 +81,25 @@ func (s *Server) handleGetIncident(c fiber.Ctx) error {
 	out.Comments = make([]incidentCommentDTO, 0, len(comments))
 	for _, cm := range comments {
 		out.Comments = append(out.Comments, toIncidentCommentDTO(cm))
+	}
+	u := userLocal(c)
+	admin := u != nil && u.Role == "admin"
+	if out.Log, err = s.incidentLog(inc.ID, admin); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "could not load incident log")
+	}
+	if out.Checks, err = s.incidentChecks(*inc, admin, time.Now()); err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "could not load checks")
+	}
+	deliveries, err := s.conn().ListIncidentNotifications(inc.ID)
+	if err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, "could not load notifications")
+	}
+	out.Notifications = make([]incidentNotificationDTO, 0, len(deliveries))
+	for _, d := range deliveries {
+		out.Notifications = append(out.Notifications, incidentNotificationDTO{
+			ChannelName: d.ChannelName, ChannelType: d.ChannelType,
+			Event: d.Event, Status: d.Status, SentAt: iso(d.SentAt),
+		})
 	}
 	return c.JSON(out)
 }

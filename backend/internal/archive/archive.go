@@ -1,5 +1,6 @@
 // Package archive implements configuration export/import as a .zip bundle
-// (config.yaml + images/ + incidents.json + integrations.json). Import validates
+// (config.yaml + images/ + incidents.json + incident_log.json +
+// integrations.json). Import validates
 // everything, snapshots the current config to backups/, then applies the bundle.
 package archive
 
@@ -24,11 +25,21 @@ import (
 const (
 	incidentsFile    = "incidents.json"
 	integrationsFile = "integrations.json"
+	// The probe log has its own entry: it carries response bodies and would
+	// quickly overflow the incidents.json limit.
+	incidentLogFile = "incident_log.json"
 )
+
+// maxIncidentLogSize caps the uncompressed incident_log.json accepted on import.
+const maxIncidentLogSize = 128 << 20
 
 type incidentsBundle struct {
 	Incidents []db.Incident        `json:"incidents"`
 	Comments  []db.IncidentComment `json:"comments"`
+}
+
+type incidentLogBundle struct {
+	Entries []db.IncidentLogEntry `json:"entries"`
 }
 
 type integrationsBundle struct {
@@ -79,6 +90,13 @@ func Export(dir string, w io.Writer, database *db.DB) error {
 			return err
 		}
 		if err := writeJSON(zw, incidentsFile, incidentsBundle{Incidents: incidents, Comments: comments}); err != nil {
+			return err
+		}
+		entries, err := database.AllIncidentLog()
+		if err != nil {
+			return err
+		}
+		if err := writeJSON(zw, incidentLogFile, incidentLogBundle{Entries: entries}); err != nil {
 			return err
 		}
 		integrations, err := database.ListIntegrations()
@@ -146,7 +164,7 @@ func Import(dir string, data []byte, database *db.DB) (*config.Config, error) {
 		return nil, fmt.Errorf("invalid zip: %w", err)
 	}
 
-	var cfgData, incidentsData, integrationsData []byte
+	var cfgData, incidentsData, incidentLogData, integrationsData []byte
 	images := map[string][]byte{}
 
 	for _, f := range zr.File {
@@ -161,6 +179,16 @@ func Import(dir string, data []byte, database *db.DB) (*config.Config, error) {
 			incidentsData, err = readZip(f, 8<<20)
 			if err != nil {
 				return nil, err
+			}
+		case name == incidentLogFile:
+			// Read one byte past the limit so an oversized file is rejected
+			// rather than silently truncated.
+			incidentLogData, err = readZip(f, maxIncidentLogSize+1)
+			if err != nil {
+				return nil, err
+			}
+			if len(incidentLogData) > maxIncidentLogSize {
+				return nil, fmt.Errorf("incident_log.json is too large")
 			}
 		case name == integrationsFile:
 			integrationsData, err = readZip(f, 1<<20)
@@ -201,6 +229,12 @@ func Import(dir string, data []byte, database *db.DB) (*config.Config, error) {
 		}
 		incidents = &b
 	}
+	var incidentLog incidentLogBundle
+	if incidentLogData != nil {
+		if err := json.Unmarshal(incidentLogData, &incidentLog); err != nil {
+			return nil, fmt.Errorf("incident_log.json is invalid: %w", err)
+		}
+	}
 	var integrations *integrationsBundle
 	if integrationsData != nil {
 		var b integrationsBundle
@@ -232,7 +266,7 @@ func Import(dir string, data []byte, database *db.DB) (*config.Config, error) {
 
 	// Replace DB-backed data only when present in the archive.
 	if database != nil && incidents != nil {
-		if err := database.ReplaceIncidents(incidents.Incidents, incidents.Comments); err != nil {
+		if err := database.ReplaceIncidents(incidents.Incidents, incidents.Comments, incidentLog.Entries); err != nil {
 			return nil, fmt.Errorf("apply incidents: %w", err)
 		}
 	}

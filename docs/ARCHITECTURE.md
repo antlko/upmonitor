@@ -18,7 +18,7 @@ common design mistake here.
 | Store | Path | Holds | Written by |
 | --- | --- | --- | --- |
 | `config.yaml` | `<config-dir>/config.yaml` | services, app settings, **widget mode + grid layout** | `config.Save` (atomic temp-file + rename) |
-| SQLite | `<config-dir>/upmonitor.db` | users, sessions, checks history, `service_tls`, **incidents + comments**, **integrations + notification log** | `internal/db/*.go` |
+| SQLite | `<config-dir>/upmonitor.db` | users, sessions, checks history, `service_tls`, **incidents + comments + probe log**, **integrations + notification log** | `internal/db/*.go` |
 | images | `<config-dir>/images/<id>.webp` | service icons | `internal/image` |
 | `state.json` | outside the config dir | which config dir is active | `internal/state` |
 
@@ -109,6 +109,18 @@ Three rules keep the ladder from doing harm:
 - **`sleepCtx`, never `time.Sleep`.** `Stop()` and `Sync()` must not block for
   the length of a ladder.
 
+### Probe diagnostics
+
+Every `Check()` also returns a `db.ProbeAttempt` (`monitor/diagnostics.go`):
+DNS, connect, TLS and first-byte times from `net/http/httptrace`, remote IP,
+connection reuse and the final URL after redirects. Timings describe the last
+redirect hop. A failed attempt keeps partial timings, an allowlist of response
+headers (never `Set-Cookie`, values capped at 256 bytes) and the first 2 KB of
+the body. Behind an HTTP proxy the remote IP is the proxy's. `runCycle` collects
+one record per attempt and hands them to `incident` in `Outcome`; `checks` still
+gets one row per cycle, and the records are persisted only when they belong to an
+incident.
+
 Rows are stamped with the cycle's **start** rather than its end: an outage began
 when the first attempt failed, and it keeps rows interval-aligned, which is what
 `chooseBucket` assumes.
@@ -136,6 +148,30 @@ is open exactly while the service is `offline`; `warning` counts as up.**
 | `offline` | `ResolveOngoingIncident` → `incident_resolve` | same, and **no** warning notification or event log: the resolve already says we are back | no-op — why a service that stays down doesn't spawn an incident every tick |
 | `unknown` | resolve (silent) | logs a `CreateWarningEvent` (unreachable in practice — `InitialStatus` never seeds `unknown`) | `CreateIncident` → `incident_start` |
 
+### Probe log
+
+`incident_log` (migration 00007) records why an incident happened. It is written
+by `OnTransition` when an incident opens, resolves, or a warning event is
+recorded. While the service stays `offline`, an entry is added only when the
+status code or error differs from the previous one (ephemeral ports and the
+clock reading in certificate-expiry errors are ignored; see `stableError`);
+this is the one thing the `prev == current` path does. It attaches to whatever
+incident is ongoing, manual ones included, and never creates one. An incident
+holds at most 100 entries, the last slot being reserved for the recovery (which
+is always written). Entries cascade with their incident and are **not** subject
+to check retention.
+
+`GET /api/incidents/{id}` serves the log along with the surrounding `checks` and
+the `notification_log` deliveries. Headers, body and final URL are removed on the
+server for non-admins, and delivery error text is never returned (it can contain
+bot tokens or webhook URLs). Warning notifications are not linked to an
+incident, so warning events list no deliveries.
+
+The page's "First error" is taken from the first failed attempt of the entry
+stamped exactly `startedAt`, never from a later one: an incident already ongoing
+when logging began only has mid-outage entries. Without such an entry it falls
+back to the stored checks, and shows nothing if the opening one has expired.
+
 ### Incident severity: outage vs. warning
 
 Every incident row carries a `severity`: `outage` (the table above, subject to
@@ -155,7 +191,8 @@ separately — a service that warns often would otherwise crowd real, older
 outages out of a single shared, necessarily-bounded page before the chart
 ever saw them.
 
-`prev == current` returns immediately, which is the overwhelmingly common path.
+`prev == current` changes no incident (it returns early, only extending the probe
+log while `offline`), which is the overwhelmingly common path.
 `InitialStatus` deliberately still returns only `online`/`offline` — a third seed
 value would change nothing in the matrix. The one visible consequence: a restart
 that lands exactly on a warning re-seeds as `online` and may send one duplicate
@@ -439,13 +476,17 @@ page shows "Not applicable".
 ## 11. Export / import
 
 `GET /api/config/export` zips `config.yaml` + `images/` + `incidents.json` +
-`integrations.json`. Import replaces all of it, after snapshotting the current
+`incident_log.json` + `integrations.json`. Import replaces all of it, after snapshotting the current
 state to `backups/`.
 
 Two behaviours worth knowing:
 
 - **Missing bundles are skipped, not treated as empty.** An older archive without
   `incidents.json` leaves existing incidents alone rather than wiping them.
+- **The probe log has its own file** (`incident_log.json`, up to 128 MiB
+  uncompressed; larger is rejected). It includes captured headers and bodies, so
+  treat backups accordingly. Replacing incidents drops their existing log, so an
+  archive with `incidents.json` but no log file leaves the incidents without one.
 - **IDs are preserved** so `incident_comments.incident_id` stays valid, and user
   references that don't exist in the target DB are nulled (users aren't part of
   the archive), so foreign keys hold across instances.
@@ -464,7 +505,8 @@ Two behaviours worth knowing:
 | New config field | `config/config.go` struct + `Default()` + `normalize()` + `Validate()` → `config/clone.go` **only if the field is a reference type** (slice/map/pointer — value types ride along in `Clone`'s `copy`) → [CONFIGURATION.md](CONFIGURATION.md) |
 | New per-service preference | follow `widget.mode` / `chart.type`: config field → `serviceDTO` → `layoutItem` + an `if it.X != ""` guard in `handleUpdateLayout` → a store action that re-sends the current `x/y/w/h` (the handler assigns layout unconditionally) → card ⋯ menu |
 | Change the response-time chart | `services/ResponseTimeChart.vue` (detail) / `dashboard/SparklineChart.vue` (card) — both hand-rolled SVG, no chart library. Bucketing is server-side: `api.chooseBucket` + `db.SeriesFor` |
-| Change the ping console | `services/PingConsole.vue` — collapsing runs of successes, and paging 10 collapsed lines at a time, are both client-side on purpose (fetches larger raw batches and pages the squashed result); `db.ListChecks` returns raw rows |
+| Change the incident page's diagnostics | `monitor/diagnostics.go` (what is captured) → `incident/incident.go` (when it is stored) → `api/incident_log.go` (what each role gets) → `incidents/IncidentTimeline.vue` |
+| Change the ping console | `services/PingConsole.vue` (rows in `CheckLineItem.vue`, collapsing in `lib/checks.ts`) — collapsing runs of successes, and paging 10 collapsed lines at a time, are both client-side on purpose (fetches larger raw batches and pages the squashed result); `db.ListChecks` returns raw rows |
 | Change monitoring/incident behaviour | `monitor/scheduler.go` (when — including `runCycle`'s retry ladder) / `incident/incident.go` (what) |
 | Change the incidents list/pagination | `IncidentsView.vue` (page-number UI, via `common/PagerControls.vue`) → `stores/incidents.ts` (`INCIDENTS_PAGE_SIZE`) → `handleListIncidents` (`?limit=&offset=`, returns `{ incidents, total }`) → `db.ListIncidents`/`CountIncidents` |
 | Change a dashboard stat tile's configurability | `DashboardView.vue`'s hover-pencil buttons → `dashboard/WarningPeriodDialog.vue` / `dashboard/UptimeServicesDialog.vue` → `settings.update({ dashboard: {...} })` → `config.DashboardSettings` (`config.yaml` `settings.dashboard`) |

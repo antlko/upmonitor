@@ -302,10 +302,11 @@ func (db *DB) AllIncidentComments() ([]IncidentComment, error) {
 	return comments, rows.Err()
 }
 
-// ReplaceIncidents deletes all incidents/comments and inserts the given ones,
-// preserving IDs (for archive import). User references not present in the users
-// table are nulled so foreign keys hold across instances.
-func (db *DB) ReplaceIncidents(incidents []Incident, comments []IncidentComment) error {
+// ReplaceIncidents deletes all incidents/comments/probe logs and inserts the
+// given ones, preserving IDs (for archive import). User references not present
+// in the users table are nulled so foreign keys hold across instances. Log
+// entries pointing at an incident that is not being imported are skipped.
+func (db *DB) ReplaceIncidents(incidents []Incident, comments []IncidentComment, log []IncidentLogEntry) error {
 	users, err := db.userIDSet()
 	if err != nil {
 		return err
@@ -322,7 +323,9 @@ func (db *DB) ReplaceIncidents(incidents []Incident, comments []IncidentComment)
 	if _, err := tx.Exec(`DELETE FROM incidents`); err != nil {
 		return err
 	}
+	imported := make(map[int64]bool, len(incidents))
 	for _, inc := range incidents {
+		imported[inc.ID] = true
 		createdBy := inc.CreatedBy
 		if createdBy != nil && !users[*createdBy] {
 			createdBy = nil
@@ -349,6 +352,14 @@ func (db *DB) ReplaceIncidents(incidents []Incident, comments []IncidentComment)
 		if _, err := tx.Exec(
 			`INSERT INTO incident_comments (id, incident_id, user_id, body, created_at) VALUES (?, ?, ?, ?, ?)`,
 			cm.ID, cm.IncidentID, userID, cm.Body, cm.CreatedAt); err != nil {
+			return err
+		}
+	}
+	for _, e := range log {
+		if !imported[e.IncidentID] {
+			continue
+		}
+		if err := insertIncidentLog(tx, e); err != nil {
 			return err
 		}
 	}
