@@ -103,10 +103,10 @@ const borderClass = computed(
 const statusPill = computed(
   () =>
     ({
-      online: 'bg-online/10 text-online',
-      offline: 'bg-offline/10 text-offline',
-      warning: 'bg-warning/10 text-warning',
-      unknown: 'bg-unknown/15 text-muted-foreground',
+      online: 'bg-online/10 text-online ring-1 ring-inset ring-online/25',
+      offline: 'bg-offline/10 text-offline ring-1 ring-inset ring-offline/25',
+      warning: 'bg-warning/10 text-warning ring-1 ring-inset ring-warning/25',
+      unknown: 'bg-unknown/15 text-muted-foreground ring-1 ring-inset ring-border',
     })[s.value.status],
 )
 const sparkColor = computed(

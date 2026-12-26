@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Plus, Boxes, LoaderCircle, Pencil } from '@lucide/vue'
+import { computed, onMounted, onUnmounted, ref, type Component } from 'vue'
+import { Plus, Boxes, LoaderCircle, Pencil, Server, CircleCheck, CircleX, TriangleAlert, Gauge } from '@lucide/vue'
 import ServiceGrid from '@/components/dashboard/ServiceGrid.vue'
 import ServiceFormDialog from '@/components/services/ServiceFormDialog.vue'
 import IconGeneratorDialog from '@/components/services/IconGeneratorDialog.vue'
@@ -53,17 +53,27 @@ async function loadDashboardStats() {
 let statsTimer: ReturnType<typeof setInterval> | undefined
 
 const showEmpty = computed(() => services.loaded && !services.hasServices)
-const stats = computed(() => [
-  { key: 'services', label: 'Services', value: String(services.services.length) },
-  { key: 'online', label: 'Online', value: String(services.onlineCount), dot: 'bg-online' },
-  { key: 'offline', label: 'Offline', value: String(services.offlineCount), dot: 'bg-offline' },
+
+interface StatTile {
+  key: string
+  label: string
+  value: string
+  icon?: Component
+  iconClass?: string
+}
+
+const stats = computed<StatTile[]>(() => [
+  { key: 'services', label: 'Services', value: String(services.services.length), icon: Server },
+  { key: 'online', label: 'Online', value: String(services.onlineCount), icon: CircleCheck, iconClass: 'text-online' },
+  { key: 'offline', label: 'Offline', value: String(services.offlineCount), icon: CircleX, iconClass: 'text-offline' },
   {
     key: 'warning',
     label: 'Warning',
     value: String(dashboardStats.value?.warningServiceCount ?? services.warningCount),
-    dot: 'bg-warning',
+    icon: TriangleAlert,
+    iconClass: 'text-warning',
   },
-  { key: 'avgUptime', label: 'Avg uptime', value: formatUptime(services.avgUptime) },
+  { key: 'avgUptime', label: 'Avg uptime', value: formatUptime(services.avgUptime), icon: Gauge },
 ])
 
 function errMsg(e: unknown) {
@@ -232,13 +242,13 @@ onUnmounted(() => {
         <div
           v-for="stat in stats"
           :key="stat.label"
-          class="group relative rounded-xl border border-border bg-card px-4 py-3"
+          class="group relative rounded-xl border border-border bg-card px-4 py-3 transition-shadow duration-200 hover:shadow-elevation-low"
         >
           <div class="flex items-center gap-1.5">
-            <span v-if="stat.dot" :class="cn('size-2 rounded-full', stat.dot)" />
+            <component v-if="stat.icon" :is="stat.icon" :class="cn('size-3.5', stat.iconClass)" />
             <p class="text-xs text-muted-foreground">{{ stat.label }}</p>
           </div>
-          <p class="mt-1 text-xl font-semibold tabular-nums">{{ stat.value }}</p>
+          <p class="mt-1 text-xl font-semibold tracking-tight tabular-nums">{{ stat.value }}</p>
           <button
             v-if="auth.isAdmin && settings.loaded && stat.key === 'warning'"
             class="absolute top-2.5 right-2.5 cursor-pointer text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
